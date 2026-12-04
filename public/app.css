@@ -410,6 +410,24 @@ dialog::backdrop { background: var(--scrim); }
 .dialog-foot > .btn-danger { overflow: hidden; text-overflow: ellipsis; display: inline-flex; }
 .dialog-foot > .btn-danger #who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dialog-foot > .btn-primary { flex-shrink: 0; }
+
+/* The app's confirm dialog (index.html): one message and two actions, nothing else. */
+.app-confirm > form { display: grid; gap: var(--sp-4); }
+.app-confirm [data-confirm-message] { font-size: var(--text-md); overflow-wrap: anywhere; }
+.confirm-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-2); }
+.confirm-foot > .btn { min-width: 0; }
+
+/* Feedback that never steals focus. It is a manual popover, so it paints in the top layer, above an open
+   modal and its scrim; the UA popover defaults (fixed, inset 0, margins) are reset here. */
+.toast {
+  position: fixed; inset: auto var(--sp-4) calc(var(--sp-4) + env(safe-area-inset-bottom));
+  z-index: 60; width: fit-content; max-width: min(420px, calc(100vw - 2 * var(--sp-4)));
+  margin: 0 auto; padding: var(--sp-2) var(--sp-4);
+  border: 1px solid var(--ink-2); border-radius: var(--r-pill);
+  background: var(--ink); color: var(--paper); font-size: var(--text-sm);
+  box-shadow: var(--shadow-modal); text-align: center; overflow-wrap: anywhere; cursor: pointer;
+}
+.toast[hidden] { display: none !important; }
 .dialog-foot > .btn-danger { margin-right: auto; }
 .title-row { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
 .title-row h1 { overflow: hidden; text-overflow: ellipsis; }

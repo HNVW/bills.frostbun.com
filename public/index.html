@@ -168,6 +168,82 @@ function applyLang(code, repaint = true) {
 
 const app = $("#app");
 
+/* ---------- feedback ---------- */
+// The app's own toast and confirm. Browser alert/confirm open chrome around the page: unstyled, untranslated,
+// blocking, and they ignore the colour scheme. Any screen calls toast(text) or `await confirmAction(...)`.
+
+const TOAST_MS = 2600;
+let toastEl = null;
+let toastTimer = 0;
+
+// A manual popover, so it paints in the top layer: a message stays readable over an open <dialog> and scrim.
+function toast(text) {
+  if (!toastEl) {
+    toastEl = document.createElement("div");
+    toastEl.className = "toast";
+    toastEl.id = "toast";
+    toastEl.setAttribute("role", "status");
+    toastEl.popover = "manual";
+    toastEl.addEventListener("click", () => { toastEl.hidden = true; if (toastEl.matches(":popover-open")) toastEl.hidePopover(); });
+    document.body.append(toastEl);
+  }
+  toastEl.textContent = text;
+  toastEl.hidden = false;
+  try { toastEl.showPopover(); } catch {}
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastEl.hidden = true;
+    try { if (toastEl.matches(":popover-open")) toastEl.hidePopover(); } catch {}
+  }, TOAST_MS);
+}
+
+// One dialog, filled per action. Resolves true only on the OK button; Cancel, Escape and a backdrop tap
+// resolve false. Escape closes natively; the backdrop tap is closed by the document listener below. `danger` paints the action as destructive and focuses Cancel, so Enter never deletes.
+let confirmEl = null;
+let confirmResolve = null;
+
+function buildConfirm() {
+  confirmEl = document.createElement("dialog");
+  confirmEl.className = "app-confirm";
+  confirmEl.innerHTML = `
+    <form method="dialog">
+      <p data-confirm-message></p>
+      <div class="confirm-foot">
+        <button type="button" class="btn" data-confirm-cancel></button>
+        <button type="button" class="btn btn-primary" data-confirm-ok></button>
+      </div>
+    </form>`;
+  confirmEl.querySelector("[data-confirm-ok]").addEventListener("click", () => settleConfirm(true));
+  confirmEl.querySelector("[data-confirm-cancel]").addEventListener("click", () => settleConfirm(false));
+  confirmEl.addEventListener("close", () => settleConfirm(false));
+  document.body.append(confirmEl);
+}
+
+function settleConfirm(ok) {
+  const resolve = confirmResolve;
+  confirmResolve = null;
+  if (confirmEl?.open) confirmEl.close();
+  resolve?.(ok);
+}
+
+function confirmAction({ message, okLabel, cancelLabel, danger = false }) {
+  if (!confirmEl) buildConfirm();
+  confirmEl.querySelector("[data-confirm-message]").textContent = message;
+  const ok = confirmEl.querySelector("[data-confirm-ok]");
+  ok.textContent = okLabel;
+  ok.classList.toggle("btn-danger", danger);
+  ok.classList.toggle("btn-primary", !danger);
+  confirmEl.querySelector("[data-confirm-cancel]").textContent = cancelLabel;
+  const answer = new Promise((resolve) => { confirmResolve = resolve; });
+  if (!confirmEl.open) confirmEl.showModal();
+  confirmEl.querySelector(danger ? "[data-confirm-cancel]" : "[data-confirm-ok]").focus();
+  return answer;
+}
+
+// Every destructive action asks through the same dialog, so labels stay consistent across screens.
+const askConfirm = (message, okLabel = t("common.delete")) =>
+  confirmAction({ message, okLabel, cancelLabel: t("common.cancel"), danger: true });
+
 async function api(path, opts = {}) {
   const res = await fetch(path, { headers: opts.body instanceof FormData ? {} : { "content-type": "application/json" }, ...opts });
   if (res.status === 401) {
@@ -180,7 +256,7 @@ async function api(path, opts = {}) {
 }
 
 function fail(err) {
-  alert(err.message === "unauthenticated" ? t("push.notSignedIn") : errorText(err.message || String(err)));
+  toast(err.message === "unauthenticated" ? t("push.notSignedIn") : errorText(err.message || String(err)));
 }
 
 async function uploadImage(groupId, kind, entryId, file) {
@@ -229,8 +305,8 @@ async function disablePush() {
 
 async function togglePush() {
   const state = await pushState().catch(() => "unsupported");
-  if (state === "unsupported") return alert(t("push.unsupported"));
-  if (state === "blocked") return alert(t("push.blocked"));
+  if (state === "unsupported") return toast(t("push.unsupported"));
+  if (state === "blocked") return toast(t("push.blocked"));
   try {
     if (state === "on") await disablePush();
     else if (!(await enablePush())) return;
@@ -878,7 +954,7 @@ async function viewGroup(id) {
     e.preventDefault();
     const f = billForm;
     const picked = boxes().filter((b) => b.checked).map((b) => b.value);
-    if (!picked.length) return alert(t("common.pickParticipant"));
+    if (!picked.length) return toast(t("common.pickParticipant"));
     try {
       const file = f.elements.file.files[0];
       state.billId ||= newId();
@@ -1168,13 +1244,13 @@ async function viewGroup(id) {
       return;
     }
     if (d.leaveGroup) {
-      if (!confirm(t("members.leaveConfirm", { name: group.name }))) return;
+      if (!(await askConfirm(t("members.leaveConfirm", { name: group.name }), t("members.leave")))) return;
       await api(`/api/groups/${id}/members/${encodeURIComponent(me)}`, { method: "DELETE" });
       location.href = "/";
       return;
     }
     if (d.removeMember) {
-      if (!confirm(t("members.removeConfirm", { name: d.removeMember }))) return;
+      if (!(await askConfirm(t("members.removeConfirm", { name: d.removeMember }), t("members.remove", { name: d.removeMember })))) return;
       await api(`/api/groups/${id}/members/${encodeURIComponent(d.removeMember)}`, { method: "DELETE" });
       await render();
       return;
@@ -1219,11 +1295,11 @@ async function viewGroup(id) {
         if (state.billImage === d.remove) { state.billImage = null; drawThumbs("bill"); }
         else { state.payImage = null; drawThumbs("pay"); }
       } else if (d.delBill) {
-        if (!confirm(t("common.deleteBill"))) return;
+        if (!(await askConfirm(t("common.deleteBill")))) return;
         await api(`/api/groups/${id}/bills/${d.delBill}`, { method: "DELETE" });
         await render();
       } else if (d.delPay) {
-        if (!confirm(t("common.deletePayment"))) return;
+        if (!(await askConfirm(t("common.deletePayment")))) return;
         await api(`/api/groups/${id}/payments/${d.delPay}`, { method: "DELETE" });
         await render();
       }
@@ -1273,7 +1349,7 @@ async function viewGroup(id) {
   };
 
   $("#del-group").onclick = async () => {
-    if (!confirm(t("group.deleteConfirm", { name: group.name }))) return;
+    if (!(await askConfirm(t("group.deleteConfirm", { name: group.name }), t("group.delete")))) return;
     try { await api(`/api/groups/${id}`, { method: "DELETE" }); location.href = "/"; }
     catch (err) { fail(err); }
   };
@@ -1409,7 +1485,7 @@ $("#profile-form").onsubmit = async (e) => {
   const f = e.target;
   try {
     const name = f.elements.name.value.trim();
-    if (!name) return alert(t("error.name"));
+    if (!name) return toast(t("error.name"));
     const file = f.elements.qr.files[0];
     // Reading the payload only fills the account fields; the image itself is still the upload that gets stored.
     if (file) await readQrFields(file);
