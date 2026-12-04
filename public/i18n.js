@@ -165,6 +165,12 @@ export const DICTS = {
     "push.blockedShort": "Blocked",
     "push.unsupportedShort": "Unsupported",
     "settings.notifications": "Notifications",
+    "settings.pushTest": "Send a test notification",
+    "settings.pushTestSent": "Sent.",
+    "push.testTitle": "Shared Bills",
+    "push.testBody": "Notifications are working.",
+    "push.billTitle": "{name} added a bill in {group}",
+    "push.billBody": "{title} — you are involved",
     "push.unsupported": "This browser cannot receive notifications.",
     "push.blocked": "Notifications are blocked in your browser settings.",
     "push.unconfigured": "Notifications are not configured on the server.",
@@ -183,6 +189,8 @@ export const DICTS = {
     "error.amount": "Enter an amount above zero.",
     "error.name": "Enter a name.",
     "error.generic": "Something went wrong: {error}",
+    "error.idFormat": "That entry id is not in the form this app sends. Reload and try again.",
+    "error.pushSubscription": "This browser's notification subscription is not valid. Turn notifications off and on again.",
     "error.forbidden": "You are not a member of this group.",
     "error.notFound": "That does not exist any more.",
     "error.unauthenticated": "Your session expired. Reload to sign in again.",
@@ -370,6 +378,12 @@ export const DICTS = {
     "push.blockedShort": "Đang chặn",
     "push.unsupportedShort": "Không hỗ trợ",
     "settings.notifications": "Thông báo",
+    "settings.pushTest": "Gửi thông báo thử",
+    "settings.pushTestSent": "Đã gửi.",
+    "push.testTitle": "Hoá đơn chung",
+    "push.testBody": "Thông báo đang hoạt động.",
+    "push.billTitle": "{name} vừa thêm hoá đơn trong {group}",
+    "push.billBody": "{title} — có phần của bạn",
     "push.unsupported": "Trình duyệt này không nhận được thông báo.",
     "push.blocked": "Thông báo đang bị chặn trong cài đặt trình duyệt.",
     "push.unconfigured": "Máy chủ chưa cấu hình thông báo.",
@@ -388,6 +402,8 @@ export const DICTS = {
     "error.amount": "Nhập số tiền lớn hơn 0.",
     "error.name": "Nhập một cái tên.",
     "error.generic": "Có lỗi: {error}",
+    "error.idFormat": "Id của mục này không đúng dạng ứng dụng gửi. Tải lại và thử lại.",
+    "error.pushSubscription": "Đăng ký thông báo của trình duyệt này không hợp lệ. Tắt rồi bật lại.",
     "error.forbidden": "Bạn không thuộc nhóm này.",
     "error.notFound": "Mục này không còn tồn tại.",
     "error.unauthenticated": "Phiên đăng nhập đã hết. Tải lại trang để đăng nhập.",
@@ -412,6 +428,14 @@ export const DICTS = {
 };
 
 // API errors are English strings returned by the Worker; map the ones a user can actually trigger.
+// One lookup for the client and the Worker: the requested language, then English, then the key itself.
+// `params` fills `{name}` placeholders; a missing param leaves its placeholder alone.
+export function translate(lang, key, params) {
+  const dict = DICTS[lang] ?? DICTS["en-us"];
+  const s = dict[key] ?? DICTS["en-us"][key] ?? key;
+  return params ? s.replace(/\{(\w+)\}/g, (m, k) => (k in params ? String(params[k]) : m)) : s;
+}
+
 export const ERROR_KEYS = {
   "forbidden": "error.forbidden",
   "not found": "error.notFound",
@@ -434,6 +458,10 @@ export const ERROR_KEYS = {
   "only images are allowed": "error.imageType",
   "file field required": "error.file",
   "weight for": "error.weight",
+  "invalid subscription": "error.pushSubscription",
+  "endpoint required": "error.idFormat",
+  "id must be a UUID": "error.idFormat",
+  "invalid id": "error.idFormat",
 };
 
 export const LANGUAGES = [

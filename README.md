@@ -84,7 +84,15 @@ bun run deploy
 - Notifications: browser Web Push (VAPID). The Notifications row in the settings dialog toggles this browser's
   subscription; adding a bill pushes to every involved member except the person who added it. Secrets
   `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` must be set on the Worker (`wrangler secret put`); with them
-  absent, push is silently skipped.
+  absent, push is silently skipped and `POST /api/push/test` answers 409.
+- `POST /api/push/test` is a one-shot self-check, offered as "Send a test notification" in the settings dialog once
+  this browser is subscribed. It sends to yourself in the app's current language (`{ lang }` in the body) and reports
+  whether a subscription existed. The copy is `push.testTitle`/`push.testBody` in `public/i18n.js`.
+- Feedback: a browser `alert`/`confirm`/`prompt` is never used. `toast(text)` reports an outcome and
+  `confirmAction({ message, okLabel, cancelLabel, danger })` asks before a destructive action; both are defined in
+  `public/index.html` and styled in `public/app.css`. A toast is a `popover`, so it still paints above an open
+  `<dialog>` and its scrim. Every user-visible string comes from `public/i18n.js` through `t()`; the Worker composes
+  push copy through the same `translate()`, so a notification cannot drift from the UI.
 - `/manifest.webmanifest`, `/sw.js`, `/icon-{192,512}.png` — installable PWA. The service worker precaches exactly
   those three and serves them cache-first. This is an installability requirement, not an offline nicety: Chrome fetches
   a manifest link without credentials, Access answers that anonymous request with a 302 to the login origin, and Chrome

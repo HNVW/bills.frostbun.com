@@ -47,6 +47,7 @@
         <span id="notify-state"></span><span class="muted" id="notify-action"></span>
       </button>
       <p class="muted" id="notify-hint"></p>
+      <button type="button" class="btn" id="notify-test" hidden></button>
     </div>
 
     <div class="settings-section">
@@ -99,7 +100,7 @@
 </dialog>
 
 <script type="module">
-import { DICTS, ERROR_KEYS, LANGUAGES, SCHEMES } from "/i18n.js";
+import { DICTS, ERROR_KEYS, LANGUAGES, SCHEMES, translate } from "/i18n.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -123,10 +124,7 @@ const DEFAULT_LANG = "vi-vn";
 let lang = (localStorage.getItem("lang") || DEFAULT_LANG).toLowerCase();
 if (!DICTS[lang]) lang = DEFAULT_LANG;
 
-function t(key, params) {
-  const s = DICTS[lang][key] ?? DICTS["en-us"][key] ?? key;
-  return params ? s.replace(/\{(\w+)\}/g, (m, k) => (k in params ? String(params[k]) : m)) : s;
-}
+const t = (key, params) => translate(lang, key, params);
 
 // Unknown API strings still surface: show the server text rather than a bare "error".
 function errorText(message) {
@@ -325,6 +323,17 @@ async function paintNotify() {
   btn.setAttribute("aria-pressed", String(state === "on"));
   btn.disabled = state === "unsupported" || state === "blocked";
   btn.onclick = togglePush;
+  // A self-check only makes sense with a live subscription: it proves the VAPID secrets and this browser.
+  const test = $("#notify-test");
+  if (test) {
+    test.hidden = state !== "on";
+    test.onclick = async () => {
+      try {
+        const { sent } = await api("/api/push/test", { method: "POST", body: JSON.stringify({ lang }) });
+        toast(sent ? t("settings.pushTestSent") : t("push.unconfigured"));
+      } catch (err) { fail(err); }
+    };
+  }
 }
 
 /* ---------- profile ---------- */
@@ -681,7 +690,8 @@ async function viewGroup(id) {
     // different sentence, so the amounts line up and scan the same way
     const verb = owes ? "balance.owes" : "balance.owedTo";
     return `<div class="balance-row">
-          <button type="button" class="btn btn-quiet" style="justify-self:start;min-height:32px;padding:0" data-qr="${esc(b.email)}">${esc(b.name)}${
+          <button type="button" class="btn btn-quiet" style="justify-self:start;min-height:32px;padding:0" data-qr="${esc(b.email)}"
+            title="${esc(t("group.showQr", { name: b.name }))}" aria-label="${esc(t("group.showQr", { name: b.name }))}">${esc(b.name)}${
             b.email === me ? ` <span class="chip">${esc(t("members.you"))}</span>` : ""
           }</button>
           <span class="balance-figures">
@@ -1434,6 +1444,7 @@ function paintChrome() {
   $("#qr-dialog .dialog-head h2").textContent = t("common.qr");
   for (const [sel, text] of [
     ["#settings-notify-label", "settings.notifications"],
+    ["#notify-test", "settings.pushTest"],
     ["#logout-label", "nav.logout"],
     ["#profile-dialog .dialog-head h2", "profile.title"],
     ["#profile-name-label", "profile.name"],

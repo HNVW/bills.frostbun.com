@@ -8,6 +8,8 @@ export interface Env {
 }
 
 import { buildPushPayload } from "@block65/webcrypto-web-push";
+// Push copy lives in the same dictionary as the UI: a notification is UI, and the Worker composes it.
+import { translate } from "../public/i18n.js";
 
 type Handler = (c: Ctx) => Promise<Response>;
 type Ctx = { req: Request; env: Env; url: URL; email: string; p: string[]; ctx: ExecutionContext };
@@ -139,7 +141,13 @@ async function notifyBillCreated(env: Env, groupId: string, actor: string, bill:
   const who = await displayName(env, actor);
   const amount = bill.amount.toLocaleString("vi-VN") + " ₫";
   const title = bill.title ? `${bill.title} · ${amount}` : amount;
-  await sendPush(env, targets, `${who} added a bill in ${group?.name ?? "a group"}`, `${title} — you are involved`, `/${groupId}`);
+  await sendPush(
+    env,
+    targets,
+    translate("vi-vn", "push.billTitle", { name: who, group: group?.name ?? "" }),
+    translate("vi-vn", "push.billBody", { title }),
+    `/${groupId}`,
+  );
 }
 
 async function sendPush(env: Env, to: string[], title: string, body: string, url: string) {
@@ -339,6 +347,17 @@ on("DELETE", "/api/push/subscribe", async ({ req, env, email }) => {
     .bind(raw, email)
     .run();
   return json({ deleted: meta.changes });
+});
+
+// A one-shot self-check: proves the VAPID secrets and this browser's subscription both work. The copy
+// follows the language the app is showing, so a Vietnamese UI never gets an English notification.
+on("POST", "/api/push/test", async ({ req, env, email }) => {
+  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !env.VAPID_SUBJECT) return error("push not configured", 409);
+  const { lang } = await jsonBody(req);
+  const locale = typeof lang === "string" ? lang : "";
+  await sendPush(env, [email], translate(locale, "push.testTitle"), translate(locale, "push.testBody"), "/");
+  const { n } = (await env.DB.prepare("SELECT count(*) AS n FROM push_subscriptions WHERE email = ?").bind(email).first<{ n: number }>()) ?? { n: 0 };
+  return json({ sent: n > 0 });
 });
 
 on("GET", "/api/me", async ({ req, env, email }) => {
