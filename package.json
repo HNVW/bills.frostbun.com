@@ -7,8 +7,10 @@
     "deploy": "wrangler deploy",
     "test": "bun test",
     "check": "tsc --noEmit",
-    "db:init": "wrangler d1 execute bills --remote --file migrations/0001_init.sql",
-    "db:init:local": "wrangler d1 execute bills --local --file migrations/0001_init.sql"
+    "db:migrate": "wrangler d1 migrations apply bills --remote",
+    "db:migrate:local": "wrangler d1 migrations apply bills --local",
+    "db:create": "wrangler d1 create bills",
+    "r2:create": "wrangler r2 bucket create bills --location apac"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261031.1",

@@ -18,18 +18,23 @@ account id.
 
 1. Set `routes[0].pattern` to a hostname in the deploying account's zone. To deploy without a custom domain, delete
    `routes` and set `workers_dev: true`; put the Access application on the `*.workers.dev` hostname instead.
-2. Create the resources by hand — `bunx wrangler deploy` does not create them, because `wrangler.jsonc` pins both
-   ids/names:
+2. Create the resources **by hand, near your region**, not from CI:
 
    ```
-   bunx wrangler d1 create bills
-   bunx wrangler r2 bucket create bills
+   bun run db:create   # wrangler d1 create bills
+   bun run r2:create   # wrangler r2 bucket create bills --location apac
    ```
 
-   Put the D1 `database_id` into `wrangler.jsonc`, then apply the schema once:
+   Neither command runs in GitHub Actions on purpose. `wrangler deploy` does not create them either, because
+   `wrangler.jsonc` pins the id and the bucket name. A resource created by the deploy job lands in the account's default
+   region, which is usually not where your users are; `--location` (R2) and the region the command runs from are only
+   honoured at creation time. D1 has no placement flag at all: it is placed from where the create call is made, which is
+   another reason to run it yourself.
+
+   Put the printed `database_id` into `wrangler.jsonc`, then apply the schema:
 
    ```
-   bun run db:init
+   bun run db:migrate
    ```
 
    (Wrangler can auto-provision resources when a binding omits the id/bucket name, but auto-provisioned D1 bindings
@@ -58,7 +63,7 @@ account id.
 
 ```
 bun install
-bun run db:init:local
+bun run db:migrate:local
 echo DEV_EMAIL=you@example.com > .dev.vars
 bun run dev
 ```
@@ -74,7 +79,12 @@ bun run deploy
 ```
 
 `bun run deploy` is `wrangler deploy` (installed as a dev dependency). GitHub Actions runs the same on push to
-`master` (installs deps with Bun, needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in the org secrets).
+`master`: installs deps with Bun, applies pending migrations, then deploys. It needs `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID` in the org secrets. The same apply is available by hand:
+
+```
+bun run db:migrate   # wrangler d1 migrations apply bills --remote
+```
 
 ## Routes
 
@@ -162,24 +172,12 @@ alone at weight 1. Errors are `{error}` with `400` (invalid input),
   image takes precedence, and the generated code appears only while no image is set. Uploading a QR screenshot reads
   its EMVCo payload (`BarcodeDetector`, so Chrome/Android and iOS 17+) and fills the bank and account, but only while
   both are unset — a bank the person picked is a deliberate choice an old screenshot must not overwrite. A database
-  created before the fields existed needs, once by hand:
-
-  ```sql
-  ALTER TABLE users ADD COLUMN bank TEXT;
-  ALTER TABLE users ADD COLUMN account TEXT;
-  ```
-
-  Locking needs the same treatment on an existing database:
-
-  ```sql
-  ALTER TABLE groups ADD COLUMN locked_at TEXT;
-  ALTER TABLE groups ADD COLUMN settle_plan TEXT;
-  ```
+  created before those columns existed gets them from a later numbered migration, applied by `bun run db:migrate`.
 - Log out is the Access logout endpoint: `/cdn-cgi/access/logout`.
 - R2 `bills` placement is whatever the account first gave the name (the placement hint is ignored for an existing name).
-- Schema lives in `migrations/0001_init.sql`, one idempotent file covering all tables; re-running it is safe for a
-  fresh database. It cannot add columns to an existing one — a deployed database needs the `ALTER TABLE` for any new
-  column (see below) run once by hand.
+- Schema lives in `migrations/`; `0001_init.sql` is idempotent and covers all tables, so applying it to a fresh or
+  already-populated database is safe. Wrangler records each applied file, so a new table or column is a new numbered
+  file that `db:migrate` and the deploy workflow pick up.
 - Invites: each group has an `invite_token`; the members dialog shows `/<host>/join/<token>` plus Copy and Rotate.
   `POST /api/join/:token` adds the signed-in caller and returns the group (idempotent; rotating invalidates the old token).
 - Membership is the whole permission model: any member can create, edit and delete any bill or payment, rename the
