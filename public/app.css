@@ -203,7 +203,9 @@ nav {
   border-bottom: 1px solid var(--rule);
 }
 @media (min-width: 720px) { nav { padding-inline: var(--sp-5); } }
-.brand { font-weight: 600; letter-spacing: -0.01em; text-decoration: none; }
+/* The one element on every screen carries the scheme's accent, so a scheme reads as itself at rest,
+   not only while something is focused. */
+.brand { font-weight: 600; letter-spacing: -0.01em; text-decoration: none; color: var(--accent); }
 .nav-actions { display: flex; align-items: center; gap: var(--sp-1); }
 .icon-btn {
   display: inline-flex; align-items: center; justify-content: center;
@@ -211,7 +213,9 @@ nav {
   border: 1px solid transparent; border-radius: var(--r-sm); background: transparent;
   color: var(--muted); font-size: var(--text-sm); cursor: pointer;
 }
-.icon-btn:hover { background: var(--sunken); color: var(--ink); }
+/* Hover chrome is tinted by the scheme too: same wash, different hue per scheme. */
+.icon-btn:hover { background: color-mix(in oklch, var(--accent) 12%, var(--surface)); color: var(--ink); }
+.icon-btn:active { background: color-mix(in oklch, var(--accent) 18%, var(--surface)); }
 .icon-btn[disabled] { opacity: 0.4; cursor: not-allowed; }
 
 /* ---------- structure ---------- */

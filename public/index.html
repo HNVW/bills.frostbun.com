@@ -1381,7 +1381,7 @@ function schemeTokens(id) {
     document.body.append(probe);
     const cs = getComputedStyle(probe);
     const read = (k) => cs.getPropertyValue(k).trim() || "transparent";
-    schemeCache.set(id, { paper: read("--paper"), swatches: ["--paper", "--sunken", "--ink", "--owe"].map(read), ink: read("--ink"), owe: read("--owe") });
+    schemeCache.set(id, { paper: read("--paper"), swatches: ["--paper", "--sunken", "--ink", "--accent"].map(read), ink: read("--ink") });
     probe.remove();
   }
   return schemeCache.get(id);
