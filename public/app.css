@@ -508,6 +508,8 @@ dialog::backdrop { background: var(--scrim); }
 .error { color: var(--owe); font-size: var(--text-sm); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .hidden { display: none !important; }
+/* An author `display` on a class beats the UA rule for the attribute, so `hidden` needs the same !important. */
+[hidden] { display: none !important; }
 kbd { padding: 0 var(--sp-1); border: 1px solid var(--rule-strong); border-radius: 4px; font-size: var(--text-xs); font-family: var(--font); }
 
 @media (prefers-reduced-motion: reduce) {
