@@ -329,7 +329,11 @@ async function paintNotify() {
     test.hidden = state !== "on";
     test.onclick = async () => {
       try {
-        const { sent } = await api("/api/push/test", { method: "POST", body: JSON.stringify({ lang }) });
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager.getSubscription();
+        if (!sub) return toast(t("push.off"));
+        // Only this device buzzes: the server scopes the send to the subscription named here.
+        const { sent } = await api("/api/push/test", { method: "POST", body: JSON.stringify({ lang, endpoint: sub.endpoint }) });
         toast(sent ? t("settings.pushTestSent") : t("push.unconfigured"));
       } catch (err) { fail(err); }
     };

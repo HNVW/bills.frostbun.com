@@ -459,7 +459,7 @@ export const ERROR_KEYS = {
   "file field required": "error.file",
   "weight for": "error.weight",
   "invalid subscription": "error.pushSubscription",
-  "endpoint required": "error.idFormat",
+  "endpoint required": "error.pushSubscription",
   "id must be a UUID": "error.idFormat",
   "invalid id": "error.idFormat",
 };

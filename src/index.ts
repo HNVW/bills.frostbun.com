@@ -150,20 +150,22 @@ async function notifyBillCreated(env: Env, groupId: string, actor: string, bill:
   );
 }
 
-async function sendPush(env: Env, to: string[], title: string, body: string, url: string) {
-  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !to.length) return;
+// One subscription is one browser: `browser` narrows the send to the caller's own device, for the self-check.
+async function sendPush(env: Env, to: string[], title: string, body: string, url: string, browser?: string): Promise<number> {
+  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !to.length) return 0;
   const { results } = await env.DB.prepare(
-    `SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE email IN (${to.map(() => "?").join(",")})`,
+    `SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE email IN (${to.map(() => "?").join(",")})${browser ? " AND endpoint = ?" : ""}`,
   )
-    .bind(...to)
+    .bind(...to, ...(browser ? [browser] : []))
     .all<{ endpoint: string; p256dh: string; auth: string }>();
   // `sub` is a contact URI for the push service, not a delivery address. Required per RFC 8292: a
   // missing subject silently disables push rather than borrowing some other deployment's identity.
   if (!env.VAPID_SUBJECT) {
     console.log("push skipped: VAPID_SUBJECT is not set");
-    return;
+    return 0;
   }
   const vapid = { subject: env.VAPID_SUBJECT, publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY };
+  let sent = 0;
   await Promise.all(
     results.map(async (r) => {
       const sub = { endpoint: r.endpoint, expirationTime: null, keys: { p256dh: r.p256dh, auth: r.auth } };
@@ -178,12 +180,14 @@ async function sendPush(env: Env, to: string[], title: string, body: string, url
         console.log("push failed", r.endpoint.slice(0, 40), String(e));
         return null;
       });
+      if (res?.ok) sent++;
       // 404/410 mean the browser dropped the subscription
       if (res && (res.status === 404 || res.status === 410)) {
         await env.DB.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?").bind(r.endpoint).run();
       }
     }),
   );
+  return sent;
 }
 
 // The viewer's net position in each group: paid minus their share, adjusted by payments.
@@ -349,15 +353,16 @@ on("DELETE", "/api/push/subscribe", async ({ req, env, email }) => {
   return json({ deleted: meta.changes });
 });
 
-// A one-shot self-check: proves the VAPID secrets and this browser's subscription both work. The copy
-// follows the language the app is showing, so a Vietnamese UI never gets an English notification.
+// A one-shot self-check of this browser: the body names the caller's own subscription, so the other devices
+// signed in to the same account stay quiet. The copy follows the language the app shows, so a Vietnamese UI
+// never gets an English notification.
 on("POST", "/api/push/test", async ({ req, env, email }) => {
   if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !env.VAPID_SUBJECT) return error("push not configured", 409);
-  const { lang } = await jsonBody(req);
+  const { lang, endpoint } = await jsonBody(req);
+  if (typeof endpoint !== "string" || !endpoint) return error("endpoint required");
   const locale = typeof lang === "string" ? lang : "";
-  await sendPush(env, [email], translate(locale, "push.testTitle"), translate(locale, "push.testBody"), "/");
-  const { n } = (await env.DB.prepare("SELECT count(*) AS n FROM push_subscriptions WHERE email = ?").bind(email).first<{ n: number }>()) ?? { n: 0 };
-  return json({ sent: n > 0 });
+  const sent = await sendPush(env, [email], translate(locale, "push.testTitle"), translate(locale, "push.testBody"), "/", endpoint);
+  return json({ sent: sent > 0 });
 });
 
 on("GET", "/api/me", async ({ req, env, email }) => {
