@@ -625,11 +625,18 @@ on("PATCH", "/api/groups/:id/bills/:bill", async ({ req, env, email, p }) => {
   // this request" and keeps what is stored, which is what every other partial edit relies on.
   const image = body.image === undefined ? before : pickImage(body.image, `bills/${id}`, before);
   if (image !== before && image && !(await env.IMAGES.head(image))) return error("image no longer exists", 409);
-  await env.DB.batch([
-    env.DB.prepare("UPDATE bills SET title = ?, amount = ?, paid_by = ?, weights = ?, image = ? WHERE id = ? AND group_id = ?")
-      .bind(title, amount, paidBy, JSON.stringify(weights), image, billId, id),
-    touchGroup(env, id),
-  ]);
+  // Compare-and-swap on the image read above: an edit that raced another edit or a delete learns it lost instead
+  // of leaving the object it just wrote referenced by nothing.
+  const { meta } = await env.DB.prepare(
+    "UPDATE bills SET title = ?, amount = ?, paid_by = ?, weights = ?, image = ? WHERE id = ? AND group_id = ? AND image IS ?",
+  )
+    .bind(title, amount, paidBy, JSON.stringify(weights), image, billId, id, before)
+    .run();
+  if (!meta.changes) {
+    if (image && image !== before) await deleteImages(env, [image]);
+    return error("entry changed; please retry", 409);
+  }
+  await touchGroup(env, id);
   if (before && before !== image) await deleteImages(env, [before]);
   return json(billOut({ ...row, title, amount, paid_by: paidBy, weights: JSON.stringify(weights), image }));
 });
@@ -639,13 +646,14 @@ on("DELETE", "/api/groups/:id/bills/:bill", async ({ env, email, p }) => {
   const access = await groupAccess(env, id, email);
   if (!access) return error("forbidden", 403);
   if (access.locked_at) return lockedError();
-  const row = await env.DB.prepare("SELECT image FROM bills WHERE id = ? AND group_id = ?")
+  // The row states the key it pointed at as it is removed, so the delete needs no preceding read and cannot act on
+  // a value an edit has since replaced. No row means the entry is already gone.
+  const { results } = await env.DB.prepare("DELETE FROM bills WHERE id = ? AND group_id = ? RETURNING image")
     .bind(billId, id)
-    .first<{ image: string | null }>();
-  if (!row) return error("not found", 404);
-  await env.DB.batch([env.DB.prepare("DELETE FROM bills WHERE id = ? AND group_id = ?").bind(billId, id), touchGroup(env, id)]);
-  // An entry's object lives at its derived key; a legacy row may still point elsewhere, so delete both.
-  await deleteImages(env, [row.image].filter(Boolean) as string[]);
+    .all<{ image: string | null }>();
+  if (!results.length) return error("not found", 404);
+  await touchGroup(env, id);
+  await deleteImages(env, results.map((r) => r.image).filter(Boolean) as string[]);
   return json({ ok: true });
 });
 
@@ -727,11 +735,16 @@ on("PATCH", "/api/groups/:id/payments/:payment", async ({ req, env, email, p }) 
   const before = (current.image as string | null) ?? null;
   const image = body.image === undefined ? before : pickImage(body.image, `payments/${id}`, before);
   if (image !== before && image && !(await env.IMAGES.head(image))) return error("image no longer exists", 409);
-  await env.DB.batch([
-    env.DB.prepare("UPDATE payments SET from_email = ?, to_email = ?, amount = ?, image = ? WHERE id = ? AND group_id = ?")
-      .bind(from, to, amount, image, paymentId, id),
-    touchGroup(env, id),
-  ]);
+  const { meta } = await env.DB.prepare(
+    "UPDATE payments SET from_email = ?, to_email = ?, amount = ?, image = ? WHERE id = ? AND group_id = ? AND image IS ?",
+  )
+    .bind(from, to, amount, image, paymentId, id, before)
+    .run();
+  if (!meta.changes) {
+    if (image && image !== before) await deleteImages(env, [image]);
+    return error("entry changed; please retry", 409);
+  }
+  await touchGroup(env, id);
   if (before && before !== image) await deleteImages(env, [before]);
   return json({ ...current, from, to, amount, image });
 });
@@ -741,12 +754,12 @@ on("DELETE", "/api/groups/:id/payments/:payment", async ({ env, email, p }) => {
   const access = await groupAccess(env, id, email);
   if (!access) return error("forbidden", 403);
   if (access.locked_at) return lockedError();
-  const row = await env.DB.prepare("SELECT image FROM payments WHERE id = ? AND group_id = ?")
+  const { results } = await env.DB.prepare("DELETE FROM payments WHERE id = ? AND group_id = ? RETURNING image")
     .bind(paymentId, id)
-    .first<{ image: string | null }>();
-  if (!row) return error("not found", 404);
-  await env.DB.batch([env.DB.prepare("DELETE FROM payments WHERE id = ? AND group_id = ?").bind(paymentId, id), touchGroup(env, id)]);
-  await deleteImages(env, [row.image].filter(Boolean) as string[]);
+    .all<{ image: string | null }>();
+  if (!results.length) return error("not found", 404);
+  await touchGroup(env, id);
+  await deleteImages(env, results.map((r) => r.image).filter(Boolean) as string[]);
   return json({ ok: true });
 });
 
@@ -908,7 +921,8 @@ on("POST", "/api/me/qr", async ({ req, env, email }) => {
 
 on("DELETE", "/api/me/qr", async ({ env, email }) => {
   const before = (await env.DB.prepare("SELECT qr FROM users WHERE email = ?").bind(email).first<{ qr: string | null }>())?.qr ?? null;
-  await env.DB.prepare("UPDATE users SET qr = NULL WHERE email = ?").bind(email).run();
+  const { meta } = await env.DB.prepare("UPDATE users SET qr = NULL WHERE email = ? AND qr IS ?").bind(email, before).run();
+  if (!meta.changes) return error("QR changed; please retry", 409);
   if (before) await env.IMAGES.delete(before).catch(() => undefined);
   return json({ qr: null });
 });

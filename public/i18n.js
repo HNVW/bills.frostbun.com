@@ -196,6 +196,7 @@ export const DICTS = {
     "error.unauthenticated": "Your session expired. Reload to sign in again.",
     "error.participants": "Pick at least one involved person.",
     "error.imageGone": "The image disappeared. Pick it again.",
+    "error.conflict": "Someone else changed this entry. Reload the group and try again.",
     "error.idUsed": "This entry was already saved. Reload the group.",
     "error.email": "Enter a valid email address.",
     "error.samePerson": "From and to must be different people.",
@@ -409,6 +410,7 @@ export const DICTS = {
     "error.unauthenticated": "Phiên đăng nhập đã hết. Tải lại trang để đăng nhập.",
     "error.participants": "Chọn ít nhất một người tham gia.",
     "error.imageGone": "Ảnh đã mất. Chọn lại ảnh.",
+    "error.conflict": "Người khác vừa sửa mục này. Tải lại nhóm rồi thử lại.",
     "error.idUsed": "Mục này đã được lưu. Tải lại nhóm.",
     "error.email": "Nhập địa chỉ email hợp lệ.",
     "error.samePerson": "Người gửi và người nhận phải khác nhau.",
@@ -462,6 +464,7 @@ export const ERROR_KEYS = {
   "endpoint required": "error.pushSubscription",
   "id must be a UUID": "error.idFormat",
   "invalid id": "error.idFormat",
+  "entry changed; please retry": "error.conflict",
 };
 
 export const LANGUAGES = [
