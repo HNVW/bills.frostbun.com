@@ -501,14 +501,16 @@ on("PATCH", "/api/groups/:id/lock", async ({ req, env, email, p }) => {
 });
 
 async function removeGroupData(env: Env, id: string) {
-  // Prefixes, not ids: this also removes images uploaded for entries that were never saved.
-  await Promise.all([deletePrefix(env, `bills/${id}/`), deletePrefix(env, `payments/${id}/`), deletePrefix(env, `${id}/`)]);
+  // Rows first: a sweep that fails afterwards leaves an unreferenced object, which a later sweep can still find,
+  // where the other order would leave rows pointing at objects that are already gone.
   await env.DB.batch([
     env.DB.prepare("DELETE FROM bills WHERE group_id = ?").bind(id),
     env.DB.prepare("DELETE FROM payments WHERE group_id = ?").bind(id),
     env.DB.prepare("DELETE FROM members WHERE group_id = ?").bind(id),
     env.DB.prepare("DELETE FROM groups WHERE id = ?").bind(id),
   ]);
+  // Prefixes, not ids: this also removes images uploaded for entries that were never saved.
+  await Promise.all([deletePrefix(env, `bills/${id}/`), deletePrefix(env, `payments/${id}/`)]);
 }
 
 on("POST", "/api/groups/:id/invite", async ({ env, email, p }) => {

@@ -198,9 +198,12 @@ alone at weight 1. Errors are `{error}` with `400` (invalid input),
 - Keys must start at the bucket root: the Worker serves `/img/<key>` where `<key>` is exactly `bills/<group>/<uuid>`,
   `payments/<group>/<uuid>` or `qrs/<uuid>`. A key under any extra prefix reads as a 404. The uuid sits where an entry
   id used to, so a key written under the earlier layout is the same shape and resolves through the same branch.
-- No orphan sweep: there is no `uploads` table and no cron. Editing or deleting an entry deletes the object it
-  pointed at, by exact key, after the row has moved. Group deletion lists by prefix (`deletePrefix`) so images uploaded
-  for never-saved entries are removed too.
+- No orphan sweep: there is no `uploads` table and no cron. Every write that moves or removes an entry names the key
+  it replaces: an edit is a compare-and-swap on the `image` it read (`... AND image IS ?`) and deletes its own new
+  object if it lost, a delete states the key from `DELETE ... RETURNING image`, and a group delete sweeps the
+  `bills/<id>/` and `payments/<id>/` prefixes (so images uploaded for never-saved entries go too) after its rows are
+  gone. The one gap a key-by-key design cannot close is an upload for a form that was never saved: nothing points at
+  it until the entry exists, so only a group delete reclaims it.
 - Keys written before the layout split (`<group-id>/<uuid>.<ext>`) are still served (`LEGACY_RE`).
 - Personal QR: `POST /api/me/qr` stores the key in `users.qr` (`qrs/<uuid>`) and the object in R2; `DELETE` clears
   both. A QR is public — it encodes where to send money, not who sent it — so `/img/qrs/<uuid>` needs no membership
