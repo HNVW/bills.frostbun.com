@@ -121,7 +121,7 @@ needs no prior membership — it is how you join.
 | --- | --- |
 | `GET /api/push/key` | VAPID public key for `pushManager.subscribe` |
 | `POST·DELETE /api/push/subscribe` | register / drop this browser's push subscription |
-| `GET /api/groups?q=&limit=&offset=` | your groups with `myBalance`, newest activity first (last bill/payment, else creation); `q` matches the name; defaults `limit=5` |
+| `GET /api/groups?q=&limit=&offset=` | your groups with `myBalance`, newest activity first; `q` matches the name; defaults `limit=5`. Activity is the stored `groups.updated_at` column, moved by every entry write |
 | `POST /api/groups` | create a group |
 | `GET /api/groups/:id` | group, members, `inviteToken` |
 | `GET /api/groups/:id/view` | the group screen in one round trip: group, `inviteToken`, members, bills, payments, summary |
