@@ -28,8 +28,6 @@ const parse = <T,>(s: string | null | undefined, fallback: T): T => {
 
 // A locked group's entries are frozen: bills and payments may not be added, edited or deleted, because each of
 // those moves the balances the plan was cut from.
-const lockedAt = async (env: Env, id: string) =>
-  (await env.DB.prepare("SELECT locked_at FROM groups WHERE id = ?").bind(id).first<{ locked_at: string | null }>())?.locked_at ?? null;
 const lockedError = () => error("group is locked; unlock it to change entries", 409);
 
 // VND has no subunit. A participant's share is `amount * weight / total weight`, floored; the leftover
@@ -78,11 +76,14 @@ async function identityName(req: Request): Promise<string> {
   }
 }
 
-async function isMember(env: Env, groupId: string, email: string) {
-  const row = await env.DB.prepare("SELECT 1 AS ok FROM members WHERE group_id = ? AND email = ?")
-    .bind(groupId, email)
-    .first();
-  return !!row;
+// Membership and the lock are one row, so a route that needs both pays a single round trip: a group the caller
+// cannot see answers null, and a frozen group carries the plan it froze.
+async function groupAccess(env: Env, id: string, email: string) {
+  return env.DB.prepare(
+    `SELECT g.locked_at, g.settle_plan FROM groups g JOIN members m ON m.group_id = g.id AND m.email = ? WHERE g.id = ?`,
+  )
+    .bind(email, id)
+    .first<{ locked_at: string | null; settle_plan: string | null }>();
 }
 
 async function membersOf(env: Env, groupId: string) {
@@ -311,14 +312,14 @@ on("POST", "/api/join/:token", async ({ env, email, p }) => {
   return json({ id: g.id, name: g.name, joined: true });
 });
 
-// The Access name is a default: stored once, PATCH /api/me overrides it, and an email-valued row is re-defaulted.
+// The Access name is a default: stored once, PATCH /api/me overrides it. It is read on the insert that creates
+// the row, so an existing profile is one statement and never asks Access again; a row created without a display
+// name keeps its email until its owner picks one.
 async function ensureUserName(env: Env, req: Request, email: string) {
   const existing = await env.DB.prepare("SELECT name FROM users WHERE email = ?").bind(email).first<{ name: string }>();
-  if (existing && existing.name !== email) return;
+  if (existing) return;
   const name = (await identityName(req)) || email;
-  await env.DB.prepare(
-    "INSERT INTO users (email, name) VALUES (?, ?) ON CONFLICT (email) DO UPDATE SET name = excluded.name WHERE users.name = users.email",
-  )
+  await env.DB.prepare("INSERT INTO users (email, name) VALUES (?, ?) ON CONFLICT (email) DO NOTHING")
     .bind(email, name)
     .run();
 }
@@ -400,11 +401,10 @@ on("PATCH", "/api/me", async ({ req, env, email }) => {
   return json(meOut(email, row));
 });
 
-// "Recently updated" = last bill or payment, falling back to creation.
-const RECENTLY_UPDATED = `COALESCE(
-  (SELECT MAX(created_at) FROM bills b WHERE b.group_id = g.id),
-  (SELECT MAX(created_at) FROM payments p WHERE p.group_id = g.id),
-  g.created_at)`;
+// A group's activity clock is a stored column, moved by every write that changes an entry: the list orders on
+// it, so it is also the index the page reads, instead of a maximum recomputed per row from two tables.
+const touchGroup = (env: Env, id: string) =>
+  env.DB.prepare("UPDATE groups SET updated_at = ? WHERE id = ?").bind(new Date().toISOString(), id);
 
 on("GET", "/api/groups", async ({ env, email, url }) => {
   const q = (url.searchParams.get("q") ?? "").trim().slice(0, 80);
@@ -417,11 +417,10 @@ on("GET", "/api/groups", async ({ env, email, url }) => {
     .bind(...args)
     .first<{ c: number }>();
   const { results } = await env.DB.prepare(
-    `SELECT g.*, (SELECT COUNT(*) FROM members x WHERE x.group_id = g.id) AS member_count,
-            ${RECENTLY_UPDATED} AS updated_at
+    `SELECT g.*, (SELECT COUNT(*) FROM members x WHERE x.group_id = g.id) AS member_count
      FROM groups g
      WHERE ${filter}
-     ORDER BY updated_at DESC, g.created_at DESC
+     ORDER BY g.updated_at DESC, g.created_at DESC
      LIMIT ? OFFSET ?`,
   )
     .bind(...args, limit, offset)
@@ -442,7 +441,7 @@ on("POST", "/api/groups", async ({ req, env, email }) => {
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   await env.DB.batch([
-    env.DB.prepare("INSERT INTO groups (id, name, created_by, created_at, invite_token) VALUES (?, ?, ?, ?, ?)").bind(id, name, email, now, crypto.randomUUID()),
+    env.DB.prepare("INSERT INTO groups (id, name, created_by, created_at, updated_at, invite_token) VALUES (?, ?, ?, ?, ?, ?)").bind(id, name, email, now, now, crypto.randomUUID()),
     env.DB.prepare("INSERT INTO members (group_id, email, created_at) VALUES (?, ?, ?)").bind(id, email, now),
   ]);
   return json({ id, name, createdBy: email, createdAt: now, memberCount: 1 }, 201);
@@ -450,7 +449,7 @@ on("POST", "/api/groups", async ({ req, env, email }) => {
 
 on("GET", "/api/groups/:id", async ({ req, env, email, p }) => {
   const [id] = p;
-  if (!(await isMember(env, id, email))) return error("forbidden", 403);
+  if (!(await groupAccess(env, id, email))) return error("forbidden", 403);
   await ensureUserName(env, req, email);
   const g = await env.DB.prepare("SELECT * FROM groups WHERE id = ?").bind(id).first<Record<string, unknown>>();
   if (!g) return error("not found", 404);
@@ -459,7 +458,7 @@ on("GET", "/api/groups/:id", async ({ req, env, email, p }) => {
 
 on("PATCH", "/api/groups/:id", async ({ req, env, email, p }) => {
   const [id] = p;
-  if (!(await isMember(env, id, email))) return error("forbidden", 403);
+  if (!(await groupAccess(env, id, email))) return error("forbidden", 403);
   const body = await jsonBody(req);
   const name = typeof body.name === "string" ? body.name.trim() : "";
   if (!name || name.length > 80) return error("name required (1-80 chars)");
@@ -469,7 +468,7 @@ on("PATCH", "/api/groups/:id", async ({ req, env, email, p }) => {
 
 on("DELETE", "/api/groups/:id", async ({ env, email, p }) => {
   const [id] = p;
-  if (!(await isMember(env, id, email))) return error("forbidden", 403);
+  if (!(await groupAccess(env, id, email))) return error("forbidden", 403);
   await removeGroupData(env, id);
   return json({ ok: true });
 });
@@ -478,7 +477,7 @@ on("DELETE", "/api/groups/:id", async ({ env, email, p }) => {
 // Any member may lock or unlock; the group has no owner above the rest, and a lock is reversible.
 on("PATCH", "/api/groups/:id/lock", async ({ req, env, email, p }) => {
   const [id] = p;
-  if (!(await isMember(env, id, email))) return error("forbidden", 403);
+  if (!(await groupAccess(env, id, email))) return error("forbidden", 403);
   const body = await jsonBody(req).catch(() => ({}) as { locked?: boolean });
   const locked = body.locked !== false; // locking is the default, since that is the point of the call
   if (!locked) {
@@ -507,7 +506,7 @@ async function removeGroupData(env: Env, id: string) {
 
 on("POST", "/api/groups/:id/invite", async ({ env, email, p }) => {
   const [id] = p;
-  if (!(await isMember(env, id, email))) return error("forbidden", 403);
+  if (!(await groupAccess(env, id, email))) return error("forbidden", 403);
   const token = crypto.randomUUID();
   await env.DB.prepare("UPDATE groups SET invite_token = ? WHERE id = ?").bind(token, id).run();
   return json({ inviteToken: token });
@@ -515,7 +514,7 @@ on("POST", "/api/groups/:id/invite", async ({ env, email, p }) => {
 
 on("POST", "/api/groups/:id/members", async ({ req, env, email, p }) => {
   const [id] = p;
-  if (!(await isMember(env, id, email))) return error("forbidden", 403);
+  if (!(await groupAccess(env, id, email))) return error("forbidden", 403);
   const invited = normEmail((await jsonBody(req)).email);
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(invited)) return error("valid email required");
   await env.DB.prepare("INSERT OR IGNORE INTO members (group_id, email, created_at) VALUES (?, ?, ?)")
@@ -527,7 +526,7 @@ on("POST", "/api/groups/:id/members", async ({ req, env, email, p }) => {
 on("DELETE", "/api/groups/:id/members/:member", async ({ env, email, p }) => {
   const [id, raw] = p;
   const target = normEmail(decodeURIComponent(raw));
-  if (!(await isMember(env, id, email))) return error("forbidden", 403);
+  if (!(await groupAccess(env, id, email))) return error("forbidden", 403);
   await env.DB.prepare("DELETE FROM members WHERE group_id = ? AND email = ?").bind(id, target).run();
   if (!(await membersOf(env, id)).length) await removeGroupData(env, id);
   return json({ ok: true });
@@ -544,14 +543,15 @@ async function billsOf(env: Env, id: string) {
 
 on("GET", "/api/groups/:id/bills", async ({ env, email, p }) => {
   const [id] = p;
-  if (!(await isMember(env, id, email))) return error("forbidden", 403);
+  if (!(await groupAccess(env, id, email))) return error("forbidden", 403);
   return json(await billsOf(env, id));
 });
 
 on("POST", "/api/groups/:id/bills", async ({ req, env, email, p, ctx }) => {
   const [id] = p;
-  if (!(await isMember(env, id, email))) return error("forbidden", 403);
-  if (await lockedAt(env, id)) return lockedError();
+  const access = await groupAccess(env, id, email);
+  if (!access) return error("forbidden", 403);
+  if (access.locked_at) return lockedError();
   const body = await jsonBody(req);
   const amount = parseAmount(body.amount);
   if (!amount) return error("amount must be a positive integer (VND)");
@@ -577,11 +577,12 @@ on("POST", "/api/groups/:id/bills", async ({ req, env, email, p, ctx }) => {
   };
   const image = pickImage(body.image, entryKey("bills", id, bill.id));
   if (image && !(await env.IMAGES.head(image))) return error("image no longer exists", 409);
-  await env.DB.prepare(
-    "INSERT INTO bills (id, group_id, title, amount, paid_by, weights, image, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-  )
-    .bind(bill.id, id, bill.title, bill.amount, bill.paidBy, JSON.stringify(weights), image, email, bill.createdAt)
-    .run();
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO bills (id, group_id, title, amount, paid_by, weights, image, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).bind(bill.id, id, bill.title, bill.amount, bill.paidBy, JSON.stringify(weights), image, email, bill.createdAt),
+    touchGroup(env, id),
+  ]);
   ctx.waitUntil(notifyBillCreated(env, id, email, { ...bill, participants: Object.keys(weights) }).catch(() => undefined));
   return json(
     billOut({
@@ -594,8 +595,9 @@ on("POST", "/api/groups/:id/bills", async ({ req, env, email, p, ctx }) => {
 
 on("PATCH", "/api/groups/:id/bills/:bill", async ({ req, env, email, p }) => {
   const [id, billId] = p;
-  if (!(await isMember(env, id, email))) return error("forbidden", 403);
-  if (await lockedAt(env, id)) return lockedError();
+  const access = await groupAccess(env, id, email);
+  if (!access) return error("forbidden", 403);
+  if (access.locked_at) return lockedError();
   const row = await env.DB.prepare("SELECT * FROM bills WHERE id = ? AND group_id = ?")
     .bind(billId, id)
     .first<Record<string, unknown>>();
@@ -614,22 +616,25 @@ on("PATCH", "/api/groups/:id/bills/:bill", async ({ req, env, email, p }) => {
   const before = (current.image as string | null) ?? null;
   const image = body.image === undefined ? before : pickImage(body.image, entryKey("bills", id, billId));
   if (image && image !== before && !(await env.IMAGES.head(image))) return error("image no longer exists", 409);
-  await env.DB.prepare("UPDATE bills SET title = ?, amount = ?, paid_by = ?, weights = ?, image = ? WHERE id = ? AND group_id = ?")
-    .bind(title, amount, paidBy, JSON.stringify(weights), image, billId, id)
-    .run();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE bills SET title = ?, amount = ?, paid_by = ?, weights = ?, image = ? WHERE id = ? AND group_id = ?")
+      .bind(title, amount, paidBy, JSON.stringify(weights), image, billId, id),
+    touchGroup(env, id),
+  ]);
   if (before && before !== image) await deleteImages(env, [before]);
   return json(billOut({ ...row, title, amount, paid_by: paidBy, weights: JSON.stringify(weights), image }));
 });
 
 on("DELETE", "/api/groups/:id/bills/:bill", async ({ env, email, p }) => {
   const [id, billId] = p;
-  if (!(await isMember(env, id, email))) return error("forbidden", 403);
-  if (await lockedAt(env, id)) return lockedError();
+  const access = await groupAccess(env, id, email);
+  if (!access) return error("forbidden", 403);
+  if (access.locked_at) return lockedError();
   const row = await env.DB.prepare("SELECT image FROM bills WHERE id = ? AND group_id = ?")
     .bind(billId, id)
     .first<{ image: string | null }>();
   if (!row) return error("not found", 404);
-  await env.DB.prepare("DELETE FROM bills WHERE id = ? AND group_id = ?").bind(billId, id).run();
+  await env.DB.batch([env.DB.prepare("DELETE FROM bills WHERE id = ? AND group_id = ?").bind(billId, id), touchGroup(env, id)]);
   // An entry's object lives at its derived key; a legacy row may still point elsewhere, so delete both.
   await deleteImages(env, [row.image, entryKey("bills", id, billId)].filter(Boolean) as string[]);
   return json({ ok: true });
@@ -646,13 +651,14 @@ async function paymentsOf(env: Env, id: string) {
 
 on("GET", "/api/groups/:id/payments", async ({ env, email, p }) => {
   const [id] = p;
-  if (!(await isMember(env, id, email))) return error("forbidden", 403);
+  if (!(await groupAccess(env, id, email))) return error("forbidden", 403);
   return json(await paymentsOf(env, id));
 });
 
 on("POST", "/api/groups/:id/payments", async ({ req, env, email, p }) => {
   const [id] = p;
-  if (!(await isMember(env, id, email))) return error("forbidden", 403);
+  const access = await groupAccess(env, id, email);
+  if (!access) return error("forbidden", 403);
   const body = await jsonBody(req);
   const amount = parseAmount(body.amount);
   if (!amount) return error("amount must be a positive integer (VND)");
@@ -664,17 +670,14 @@ on("POST", "/api/groups/:id/payments", async ({ req, env, email, p }) => {
   // While locked the only permitted payment is one that settles a row of the frozen plan — same payer, same payee,
   // no more than that row still has left. The plan already reflects every payment made before the freeze, so only
   // those made since count against a row, or a pair that paid earlier would be refused its own remainder.
-  if (await lockedAt(env, id)) {
-    const g = await env.DB.prepare("SELECT settle_plan, locked_at FROM groups WHERE id = ?")
-      .bind(id)
-      .first<{ settle_plan: string | null; locked_at: string | null }>();
-    const plan = parse<{ from: string; to: string; amount: number }[]>(g?.settle_plan ?? null, []);
+  if (access.locked_at) {
+    const plan = parse<{ from: string; to: string; amount: number }[]>(access.settle_plan, []);
     const row = plan.find((r) => r.from === from && r.to === to);
     if (!row) return error("only a settle-up payment is allowed while the group is locked", 409);
     const { results } = await env.DB.prepare(
       "SELECT amount FROM payments WHERE group_id = ? AND from_email = ? AND to_email = ? AND created_at > ?",
     )
-      .bind(id, from, to, g?.locked_at ?? "")
+      .bind(id, from, to, access.locked_at)
       .all<{ amount: number }>();
     const left = row.amount - results.reduce((sum, p) => sum + p.amount, 0);
     if (amount > left) return error("payment exceeds the settle-up amount left", 409);
@@ -685,18 +688,20 @@ on("POST", "/api/groups/:id/payments", async ({ req, env, email, p }) => {
   const payment = { id: payId, from, to, amount, createdBy: email, createdAt: new Date().toISOString() };
   const image = pickImage(body.image, entryKey("payments", id, payment.id));
   if (image && !(await env.IMAGES.head(image))) return error("image no longer exists", 409);
-  await env.DB.prepare(
-    "INSERT INTO payments (id, group_id, from_email, to_email, amount, image, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-  )
-    .bind(payment.id, id, from, to, amount, image, email, payment.createdAt)
-    .run();
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO payments (id, group_id, from_email, to_email, amount, image, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    ).bind(payment.id, id, from, to, amount, image, email, payment.createdAt),
+    touchGroup(env, id),
+  ]);
   return json({ ...payment, image }, 201);
 });
 
 on("PATCH", "/api/groups/:id/payments/:payment", async ({ req, env, email, p }) => {
   const [id, paymentId] = p;
-  if (!(await isMember(env, id, email))) return error("forbidden", 403);
-  if (await lockedAt(env, id)) return lockedError();
+  const access = await groupAccess(env, id, email);
+  if (!access) return error("forbidden", 403);
+  if (access.locked_at) return lockedError();
   const row = await env.DB.prepare("SELECT * FROM payments WHERE id = ? AND group_id = ?")
     .bind(paymentId, id)
     .first<Record<string, unknown>>();
@@ -713,22 +718,25 @@ on("PATCH", "/api/groups/:id/payments/:payment", async ({ req, env, email, p }) 
   const before = (current.image as string | null) ?? null;
   const image = body.image === undefined ? before : pickImage(body.image, entryKey("payments", id, paymentId));
   if (image && image !== before && !(await env.IMAGES.head(image))) return error("image no longer exists", 409);
-  await env.DB.prepare("UPDATE payments SET from_email = ?, to_email = ?, amount = ?, image = ? WHERE id = ? AND group_id = ?")
-    .bind(from, to, amount, image, paymentId, id)
-    .run();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE payments SET from_email = ?, to_email = ?, amount = ?, image = ? WHERE id = ? AND group_id = ?")
+      .bind(from, to, amount, image, paymentId, id),
+    touchGroup(env, id),
+  ]);
   if (before && before !== image) await deleteImages(env, [before]);
   return json({ ...current, from, to, amount, image });
 });
 
 on("DELETE", "/api/groups/:id/payments/:payment", async ({ env, email, p }) => {
   const [id, paymentId] = p;
-  if (!(await isMember(env, id, email))) return error("forbidden", 403);
-  if (await lockedAt(env, id)) return lockedError();
+  const access = await groupAccess(env, id, email);
+  if (!access) return error("forbidden", 403);
+  if (access.locked_at) return lockedError();
   const row = await env.DB.prepare("SELECT image FROM payments WHERE id = ? AND group_id = ?")
     .bind(paymentId, id)
     .first<{ image: string | null }>();
   if (!row) return error("not found", 404);
-  await env.DB.prepare("DELETE FROM payments WHERE id = ? AND group_id = ?").bind(paymentId, id).run();
+  await env.DB.batch([env.DB.prepare("DELETE FROM payments WHERE id = ? AND group_id = ?").bind(paymentId, id), touchGroup(env, id)]);
   await deleteImages(env, [row.image, entryKey("payments", id, paymentId)].filter(Boolean) as string[]);
   return json({ ok: true });
 });
@@ -810,7 +818,7 @@ async function summaryOf(
 // used to fire four requests per render and again after every edit; this is the same data in one.
 on("GET", "/api/groups/:id/view", async ({ req, env, email, p }) => {
   const [id] = p;
-  if (!(await isMember(env, id, email))) return error("forbidden", 403);
+  if (!(await groupAccess(env, id, email))) return error("forbidden", 403);
   await ensureUserName(env, req, email);
   const g = await env.DB.prepare("SELECT * FROM groups WHERE id = ?").bind(id).first<Record<string, unknown>>();
   if (!g) return error("not found", 404);
@@ -831,12 +839,10 @@ on("GET", "/api/groups/:id/view", async ({ req, env, email, p }) => {
 
 on("GET", "/api/groups/:id/summary", async ({ env, email, p }) => {
   const [id] = p;
-  if (!(await isMember(env, id, email))) return error("forbidden", 403);
-  const g = await env.DB.prepare("SELECT settle_plan, locked_at FROM groups WHERE id = ?")
-    .bind(id)
-    .first<{ settle_plan: string | null; locked_at: string | null }>();
+  const access = await groupAccess(env, id, email);
+  if (!access) return error("forbidden", 403);
   const members = await membersOf(env, id);
-  return json(await summaryOf(env, members, await billsOf(env, id), await paymentsOf(env, id), g?.settle_plan ?? null, g?.locked_at ?? null));
+  return json(await summaryOf(env, members, await billsOf(env, id), await paymentsOf(env, id), access.settle_plan, access.locked_at));
 });
 
 // --- images ---
@@ -850,7 +856,7 @@ on("POST", "/api/groups/:id/payments/:payment/image", ({ req, env, email, p }) =
 );
 
 async function uploadImage(req: Request, env: Env, email: string, groupId: string, kind: "bills" | "payments", entryId: string) {
-  if (!(await isMember(env, groupId, email))) return error("forbidden", 403);
+  if (!(await groupAccess(env, groupId, email))) return error("forbidden", 403);
   if (!/^[0-9a-f-]{36}$/.test(entryId)) return error("invalid id");
   const form = await req.formData().catch(() => null);
   const file = form?.get("file");
@@ -883,12 +889,10 @@ on("POST", "/api/me/qr", async ({ req, env, email }) => {
   if (!(file instanceof File)) return error("file field required");
   if (!file.type.startsWith("image/")) return error("only images are allowed");
   if (file.size > 8 * 1024 * 1024) return error("image must be under 8 MB");
+  // The row exists before the picture points at it, so an upload never invents a name of its own.
+  await ensureUserName(env, req, email);
   await env.IMAGES.put(qrKey(email), file, { httpMetadata: { contentType: file.type } });
-  await env.DB.prepare(
-    "INSERT INTO users (email, name, qr) VALUES (?, ?, ?) ON CONFLICT (email) DO UPDATE SET qr = excluded.qr",
-  )
-    .bind(email, email, qrKey(email))
-    .run();
+  await env.DB.prepare("UPDATE users SET qr = ? WHERE email = ?").bind(qrKey(email), email).run();
   return json({ qr: qrUrl(qrKey(email)) }, 201);
 });
 
@@ -898,24 +902,31 @@ on("DELETE", "/api/me/qr", async ({ env, email }) => {
   return json({ qr: null });
 });
 
-async function serveImage(env: Env, email: string, key: string) {
+async function serveImage(req: Request, env: Env, email: string, key: string) {
   const qr = /^qrs\/([^/]+)$/.exec(key);
   const entry = /^(bills|payments)\/([0-9a-f-]{36})\/[0-9a-f-]{36}$/.exec(key);
   const legacy = LEGACY_RE.exec(key);
   if (qr) {
     if (!(await canSeeQr(env, email, decodeURIComponent(qr[1])))) return error("forbidden", 403);
   } else if (entry) {
-    if (!(await isMember(env, entry[2], email))) return error("forbidden", 403);
+    if (!(await groupAccess(env, entry[2], email))) return error("forbidden", 403);
   } else if (legacy) {
-    if (!(await isMember(env, legacy[1], email))) return error("forbidden", 403);
+    if (!(await groupAccess(env, legacy[1], email))) return error("forbidden", 403);
   } else return error("not found", 404);
   const obj = await env.IMAGES.get(key);
   if (!obj) return error("not found", 404);
+  const etag = obj.httpEtag;
+  // A QR is overwritten in place, so its URL outlives its content and every render revalidates it; answering
+  // "unchanged" keeps the object in R2. An entry image is addressed by a freshly minted id and never changes.
+  const cacheControl = qr ? "private, no-cache" : "private, max-age=86400";
+  if (req.headers.get("if-none-match") === etag) {
+    return new Response(null, { status: 304, headers: { etag, "cache-control": cacheControl } });
+  }
   return new Response(obj.body, {
     headers: {
       "content-type": obj.httpMetadata?.contentType ?? "application/octet-stream",
-      etag: obj.httpEtag,
-      "cache-control": "private, max-age=86400",
+      etag,
+      "cache-control": cacheControl,
     },
   });
 }
@@ -925,7 +936,7 @@ export default {
     const url = new URL(req.url);
     const email = normEmail(req.headers.get("cf-access-authenticated-user-email")) || (env.DEV_EMAIL ? normEmail(env.DEV_EMAIL) : "");
     if (!email) return error("unauthenticated", 401);
-    if (url.pathname.startsWith("/img/")) return serveImage(env, email, url.pathname.slice("/img/".length));
+    if (url.pathname.startsWith("/img/")) return serveImage(req, env, email, url.pathname.slice("/img/".length));
     for (const r of routes) {
       if (r.method !== req.method) continue;
       const m = url.pathname.match(r.re);
