@@ -185,23 +185,27 @@ alone at weight 1. Errors are `{error}` with `400` (invalid input),
   only your membership and returns you to the groups list), and delete the whole group.
   There is no owner role — `created_by` is recorded for provenance only. The app is built for a trusted group of
   friends; the boundary is membership, not authorship.
-- R2 layout: `qrs/<email>`, `bills/<group-id>/<bill-id>`, `payments/<group-id>/<payment-id>`. One object per entry at
-  a key derived entirely from the entry (`entryKey`, `qrKey`) — no extra random component, no extension.
+- R2 layout: `qrs/<uuid>`, `bills/<group-id>/<uuid>`, `payments/<group-id>/<uuid>`. Each upload mints a fresh uuid
+  (`entryKey`, `qrKey`), so a replaced picture is a new URL and can be cached `immutable`; the object it replaced is
+  deleted once the row points at the new one. A key is write-once, which is the whole reason the headers can be as
+  long-lived as they are.
 - Image upload: `POST /api/groups/:id/bills/:billId/image` (or `.../payments/:paymentId/image`), multipart `file`,
-  ≤8 MB, image/*. The Worker owns the key, so the client cannot name an object; it sends the returned key back as
-  `image` and the Worker stores it only if it matches the derived key. Ids are minted client-side so the image can be
-  uploaded before the row exists; `POST` rejects a reused id with `409`.
+  ≤8 MB, image/*. The Worker mints the key and returns it; the client echoes it back as `image`, and the Worker stores
+  it only if it sits under that group and ends in a uuid — a client can never name another group's object. Ids are
+  minted client-side so the image can be uploaded before the row exists; `POST` rejects a reused id with `409`.
 - Keys carry no extension, so `serveImage` serves R2's stored `httpMetadata.contentType`. Uploads made through the
   app always set it; anything written to the bucket by another tool must set it too.
-- Keys must start at the bucket root: the Worker serves `/img/<key>` where `<key>` is exactly `bills/<group>/<entry>`,
-  `payments/<group>/<entry>` or `qrs/<email>`. A key under any extra prefix reads as a 404.
-- No orphan sweep: there is no `uploads` table and no cron. An entry's object is deleted by exact key on edit/delete.
-  Group deletion lists by prefix (`deletePrefix`) so images uploaded for never-saved entries are removed too.
+- Keys must start at the bucket root: the Worker serves `/img/<key>` where `<key>` is exactly `bills/<group>/<uuid>`,
+  `payments/<group>/<uuid>` or `qrs/<uuid>`. A key under any extra prefix reads as a 404. The uuid sits where an entry
+  id used to, so a key written under the earlier layout is the same shape and resolves through the same branch.
+- No orphan sweep: there is no `uploads` table and no cron. Editing or deleting an entry deletes the object it
+  pointed at, by exact key, after the row has moved. Group deletion lists by prefix (`deletePrefix`) so images uploaded
+  for never-saved entries are removed too.
 - Keys written before the layout split (`<group-id>/<uuid>.<ext>`) are still served (`LEGACY_RE`).
-- Personal QR: `POST /api/me/qr` stores the key in `users.qr` (`qrs/<email>`) and the object in R2; `DELETE` clears
-  both. Readable by you and by anyone sharing a group with you (`canSeeQr`), served at `/img/qrs/<email>`. Clicking a
-  name in a group's summary opens it; the nav name opens the profile dialog, which edits the display name, replaces or
-  removes the QR, and holds Log out.
+- Personal QR: `POST /api/me/qr` stores the key in `users.qr` (`qrs/<uuid>`) and the object in R2; `DELETE` clears
+  both. A QR is public — it encodes where to send money, not who sent it — so `/img/qrs/<uuid>` needs no membership
+  check. Clicking a name in a group's summary opens it; the nav name opens the profile dialog, which edits the display
+  name, replaces or removes the QR, and holds Log out.
 - One push subscription row per browser: a row is identified by its endpoint, so enabling notifications in a
   second browser adds a second row instead of replacing the first. Re-enabling in the same browser reuses its row
   (browsers rotate the endpoint on resubscribe, which lands as a new row — the stale one is deleted on the next

@@ -97,9 +97,10 @@ async function membersOf(env: Env, groupId: string) {
   return results.map((m) => ({ ...m, qr: qrUrl(m.qr) }));
 }
 
-// R2 layout: `qrs/<uuid>`, `<kind>/<group-id>/<entry-id>/<uuid>`. Every key is produced here and nowhere else.
-// The uuid is minted per upload, so a key is never reused: replacing a picture writes a new object and leaves
-// the old one to be deleted, which is what lets a URL be cached as immutable.
+// R2 layout: `qrs/<uuid>`, `<kind>/<group-id>/<uuid>`. Every key is produced here and nowhere else. The uuid
+// is minted per upload and sits exactly where an entry id used to, so an old key and a new one are the same
+// shape: one pattern serves both, and nothing writes the older segment any more, which makes every key
+// write-once — the reason a URL can be cached as immutable.
 const qrKey = () => `qrs/${crypto.randomUUID()}`;
 const qrUrl = (key: string | null) => (key ? `/img/${key}` : null);
 
@@ -110,10 +111,9 @@ const meOut = (email: string, row: { name: string; qr: string | null; bank: stri
   bank: row?.bank ?? null,
   account: row?.account ?? null,
 });
-// One object per upload, under the entry it belongs to: the group is still readable from the key, so a group
-// delete sweeps its pictures by prefix and the access check still needs nothing but the key.
-const entryKey = (kind: "bills" | "payments", groupId: string, entryId: string) =>
-  `${kind}/${groupId}/${entryId}/${crypto.randomUUID()}`;
+// One object per upload, under the group it belongs to. The group is still readable from the key, so a group
+// delete sweeps its pictures by prefix and the access check needs nothing but the key.
+const entryKey = (kind: "bills" | "payments", groupId: string) => `${kind}/${groupId}/${crypto.randomUUID()}`;
 
 // `<kind>/<id>/<uuid>.<ext>` for bills and payments; `qrs/<email>` for a person's QR, written before this split.
 // Keys written before the layout split (`<group-id>/<uuid>.<ext>`) are still served; nothing was migrated.
@@ -292,9 +292,8 @@ function parseWeights(v: unknown, allowed: Set<string>, fallback: string): Recor
 const asId = (v: unknown) => (typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v) ? v : "");
 
 // The key is minted by the upload endpoint, so the client echoes it back instead of naming it. What is checked
-// is scope, not identity: the key must sit under this exact group and entry. That is the guarantee the derived
-// key gave, without having to be the same string — a client still cannot name another group's object. A value
-// equal to what is already stored stays valid, which is how a legacy key survives an edit.
+// is scope: the key must name this group and end in a uuid. A value equal to what is already stored stays
+// valid, which is how a key written under the older layout survives an edit.
 function pickImage(v: unknown, scope: string, before: string | null = null): string | null {
   if (v === before) return before;
   if (typeof v !== "string" || !v.startsWith(`${scope}/`)) return null;
@@ -583,7 +582,7 @@ on("POST", "/api/groups/:id/bills", async ({ req, env, email, p, ctx }) => {
     createdAt: new Date().toISOString(),
     createdBy: email,
   };
-  const image = pickImage(body.image, `bills/${id}/${bill.id}`);
+  const image = pickImage(body.image, `bills/${id}`);
   if (image && !(await env.IMAGES.head(image))) return error("image no longer exists", 409);
   await env.DB.batch([
     env.DB.prepare(
@@ -624,7 +623,7 @@ on("PATCH", "/api/groups/:id/bills/:bill", async ({ req, env, email, p }) => {
   const before = (current.image as string | null) ?? null;
   // The upload already minted the key; this only checks it sits under this entry. An absent field means "not in
   // this request" and keeps what is stored, which is what every other partial edit relies on.
-  const image = body.image === undefined ? before : pickImage(body.image, `bills/${id}/${billId}`, before);
+  const image = body.image === undefined ? before : pickImage(body.image, `bills/${id}`, before);
   if (image !== before && image && !(await env.IMAGES.head(image))) return error("image no longer exists", 409);
   await env.DB.batch([
     env.DB.prepare("UPDATE bills SET title = ?, amount = ?, paid_by = ?, weights = ?, image = ? WHERE id = ? AND group_id = ?")
@@ -696,7 +695,7 @@ on("POST", "/api/groups/:id/payments", async ({ req, env, email, p }) => {
   if (!payId) return error("id must be a UUID");
   if (await env.DB.prepare("SELECT 1 AS ok FROM payments WHERE id = ?").bind(payId).first()) return error("id already used", 409);
   const payment = { id: payId, from, to, amount, createdBy: email, createdAt: new Date().toISOString() };
-  const image = pickImage(body.image, `payments/${id}/${payment.id}`);
+  const image = pickImage(body.image, `payments/${id}`);
   if (image && !(await env.IMAGES.head(image))) return error("image no longer exists", 409);
   await env.DB.batch([
     env.DB.prepare(
@@ -726,7 +725,7 @@ on("PATCH", "/api/groups/:id/payments/:payment", async ({ req, env, email, p }) 
   if (!allowed.has(from as string) || !allowed.has(to as string)) return error("from and to must be members of this group");
   if (from === to) return error("from and to must differ");
   const before = (current.image as string | null) ?? null;
-  const image = body.image === undefined ? before : pickImage(body.image, `payments/${id}/${paymentId}`, before);
+  const image = body.image === undefined ? before : pickImage(body.image, `payments/${id}`, before);
   if (image !== before && image && !(await env.IMAGES.head(image))) return error("image no longer exists", 409);
   await env.DB.batch([
     env.DB.prepare("UPDATE payments SET from_email = ?, to_email = ?, amount = ?, image = ? WHERE id = ? AND group_id = ?")
@@ -875,7 +874,7 @@ async function uploadImage(req: Request, env: Env, email: string, groupId: strin
   if (file.size > 8 * 1024 * 1024) return error("image must be under 8 MB");
   // A key is minted per upload and returned, so replacing a picture never overwrites an object a browser may
   // still hold: the new one is a new URL, and the old is deleted once the row points at the new.
-  const key = entryKey(kind, groupId, entryId);
+  const key = entryKey(kind, groupId);
   await env.IMAGES.put(key, file, { httpMetadata: { contentType: file.type } });
   return json({ key, url: `/img/${key}` }, 201);
 }
@@ -916,28 +915,25 @@ on("DELETE", "/api/me/qr", async ({ env, email }) => {
 
 async function serveImage(req: Request, env: Env, email: string, key: string) {
   // A QR is public: it encodes where to send money, not who sent it, so it needs no membership check.
-  // New keys are `qrs/<uuid>`; the legacy `qrs/<email>` shares the shape and is public for the same reason.
-  const qrs = /^qrs\/([^/]+)$/.exec(key);
-  const entry = /^(bills|payments)\/([0-9a-f-]{36})\/([0-9a-f-]{36})\/[0-9a-f-]{36}$/.exec(key);
-  // Legacy keys: `<kind>/<group>/<uuid>`, written before a key carried a per-upload suffix.
-  const legacyEntry = /^(bills|payments)\/([0-9a-f-]{36})\/[0-9a-f-]{36}$/.exec(key);
+  const qr = /^qrs\/([^/]+)$/.exec(key);
+  // `<kind>/<group>/<uuid>`: the uuid sits where an entry id used to, so one pattern serves both generations.
+  const entry = /^(bills|payments)\/([0-9a-f-]{36})\/[0-9a-f-]{36}$/.exec(key);
+  // Keys written before the layout split (`<group-id>/<uuid>.<ext>`), still served for existing rows.
   const legacy = LEGACY_RE.exec(key);
-  if (qrs) {
+  if (qr) {
     // public
   } else if (entry) {
     if (!(await groupAccess(env, entry[2], email))) return error("forbidden", 403);
-  } else if (legacyEntry) {
-    if (!(await groupAccess(env, legacyEntry[2], email))) return error("forbidden", 403);
   } else if (legacy) {
     if (!(await groupAccess(env, legacy[1], email))) return error("forbidden", 403);
   } else return error("not found", 404);
+
   const obj = await env.IMAGES.get(key);
   if (!obj) return error("not found", 404);
   const etag = obj.httpEtag;
-  // A key minted per upload can never come to mean different bytes, so a year is honest. A legacy key was
-  // overwritten in place, so it still revalidates; answering "unchanged" keeps that object in R2.
-  const versioned = Boolean(entry) || Boolean(qrs && /^[0-9a-f-]{36}$/.test(qrs[1]));
-  const cacheControl = versioned ? "private, max-age=31536000, immutable" : "private, no-cache";
+  // Every key is written once: a uuid is minted per upload, and an entry id was never reused either. A legacy
+  // object predates that guarantee and may have been overwritten in place, so only it revalidates.
+  const cacheControl = legacy ? "private, no-cache" : "private, max-age=31536000, immutable";
   if (req.headers.get("if-none-match") === etag) {
     return new Response(null, { status: 304, headers: { etag, "cache-control": cacheControl } });
   }
