@@ -10,20 +10,22 @@ CREATE TABLE IF NOT EXISTS users (
 
 -- A group, its membership, and its shareable invite link. `locked_at` freezes the group: the settle-up plan is
 -- stored in `settle_plan` and entries can no longer change until it is unlocked. `updated_at` is the group's
--- activity clock: every write that changes an entry moves it, and the group list orders on it.
+-- activity clock: it is set on creation, moved by every write that changes an entry, and the group list reads
+-- the page straight off its index, so an equal pair of timestamps still has a stable order (an index entry
+-- carries the rowid).
 CREATE TABLE IF NOT EXISTS groups (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   created_by TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  updated_at TEXT,
+  updated_at TEXT NOT NULL,
   invite_token TEXT NOT NULL,
   locked_at TEXT,
   settle_plan TEXT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS groups_invite ON groups (invite_token);
-CREATE INDEX IF NOT EXISTS groups_updated ON groups (updated_at DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS groups_updated ON groups (updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS members (
   group_id TEXT NOT NULL,

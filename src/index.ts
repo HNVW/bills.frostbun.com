@@ -420,7 +420,7 @@ on("GET", "/api/groups", async ({ env, email, url }) => {
     `SELECT g.*, (SELECT COUNT(*) FROM members x WHERE x.group_id = g.id) AS member_count
      FROM groups g
      WHERE ${filter}
-     ORDER BY g.updated_at DESC, g.created_at DESC
+     ORDER BY g.updated_at DESC
      LIMIT ? OFFSET ?`,
   )
     .bind(...args, limit, offset)
